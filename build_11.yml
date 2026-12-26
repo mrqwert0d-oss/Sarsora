@@ -1,0 +1,240 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Create project
+        run: |
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          mkdir -p app
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.newyear.live'
+            compileSdk 34
+            defaultConfig { applicationId 'com.newyear.live'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-feature android:name="android.software.live_wallpaper"/>
+            <application android:label="NewYear">
+              <activity android:name=".Main" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".NewYear" android:exported="true" android:permission="android.permission.BIND_WALLPAPER">
+                <intent-filter><action android:name="android.service.wallpaper.WallpaperService"/></intent-filter>
+                <meta-data android:name="android.service.wallpaper" android:resource="@xml/wallpaper"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/wallpaper.xml <<'EOF'
+          <wallpaper xmlns:android="http://schemas.android.com/apk/res/android"/>
+          EOF
+          mkdir -p app/src/main/java/com/newyear/live
+          cat > app/src/main/java/com/newyear/live/NewYear.java <<'EOF'
+          package com.newyear.live;
+          import android.graphics.*;
+          import android.os.SystemClock;
+          import android.service.wallpaper.WallpaperService;
+          import android.view.*;
+          import java.util.*;
+
+          public class NewYear extends WallpaperService {
+            public Engine onCreateEngine(){ return new E(); }
+            class E extends Engine {
+              final Random rnd=new Random();
+              final Paint pt=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+              final int[] cols={0xffff4d5e,0xffffd23f,0xff4de1ff,0xff7dff8a,0xffc58bff,0xffff9a3c};
+              final HashMap<Integer,Bitmap> glows=new HashMap<>();
+              final ArrayList<float[]> rk=new ArrayList<>(), sp=new ArrayList<>();
+              final float[][] stars=new float[150][], snow=new float[70][];
+              Bitmap fg; float sc=1,H=1343,dy; int T; long end; boolean vis,on; long last,acc;
+              final Choreographer.FrameCallback run=this::frame;
+
+              float R(){ return rnd.nextFloat(); }
+              public void onCreate(SurfaceHolder h){ super.onCreate(h); setTouchEventsEnabled(true); }
+              public void onSurfaceChanged(SurfaceHolder h,int f,int w,int ht){
+                sc=w/600f; H=ht/sc; dy=H-1250;
+                for(int i=0;i<150;i++) stars[i]=new float[]{R()*600,R()*600,R()*1.5f+.3f,R()*7};
+                for(int i=0;i<70;i++) snow[i]=new float[]{R()*600,R()*H,R()*2+1,R()*.8f+.4f};
+                build();
+              }
+              void fill(int c){ pt.setShader(null); pt.clearShadowLayer(); pt.setStyle(Paint.Style.FILL); pt.setColor(c); }
+              void circ(Canvas g,float a,float b,float r,int c){ fill(c); g.drawCircle(a,b,r,pt); }
+              void rect(Canvas g,float a,float b,float w,float h,int c,float r){ fill(c); g.drawRoundRect(a,b,a+w,b+h,r,r,pt); }
+              void line(Canvas g,float a,float b,float c,float d,float w,int col){ fill(col); pt.setStrokeWidth(w); pt.setStrokeCap(Paint.Cap.ROUND); g.drawLine(a,b,c,d,pt); }
+              void grad(float x0,float y0,float x1,float y1,int... c){ fill(0xff000000); pt.setShader(new LinearGradient(x0,y0,x1,y1,c,null,Shader.TileMode.CLAMP)); }
+              void poly(Canvas g,float... p){ Path q=new Path(); q.moveTo(p[0],p[1]); for(int i=2;i<p.length;i+=2) q.lineTo(p[i],p[i+1]); q.close(); g.drawPath(q,pt); }
+              void ball(Canvas g,float a,float b,float r,int col){ fill(0xff000000); pt.setShader(new RadialGradient(a-r*.35f,b-r*.4f,r*1.4f,new int[]{0xffffffff,col,0xff220000},new float[]{0,.35f,1},Shader.TileMode.CLAMP)); g.drawCircle(a,b,r,pt); }
+              void glow(Canvas g,float a,float b,float r,int col){
+                Bitmap m=glows.get(col);
+                if(m==null){ m=Bitmap.createBitmap(64,64,Bitmap.Config.ARGB_8888); Paint p=new Paint(); p.setShader(new RadialGradient(32,32,32,(col&0xffffff)|0xaa000000,col&0xffffff,Shader.TileMode.CLAMP)); new Canvas(m).drawCircle(32,32,32,p); glows.put(col,m); }
+                fill(0xff000000); g.drawBitmap(m,null,new RectF(a-r,b-r,a+r,b+r),pt);
+              }
+
+              void build(){
+                fg=Bitmap.createBitmap(600,(int)H+1,Bitmap.Config.ARGB_8888);
+                Canvas g=new Canvas(fg); g.translate(0,dy);
+                grad(0,780,0,1250,0xffd3e0f5,0xff93a9cc,0xff56699a); g.drawRect(0,780,600,1250,pt);
+                fill(0xff3a2012); poly(g,520,470,600,430,600,790,520,790);
+                for(int y=520;y<790;y+=30){ grad(0,y,0,y+29,0xffa8693a,0xff6b3c1f,0xff3f2110); g.drawRoundRect(270,y,520,y+29,12,12,pt); circ(g,270,y+15,14,0xffc98f58); circ(g,270,y+15,7,0xff8a5a30); }
+                grad(0,400,0,525,0xff8c4a2a,0xff5a2c18); poly(g,245,525,395,400,545,525);
+                fill(0xff43200f); poly(g,395,400,465,370,600,465,545,525);
+                fill(0xffeef4ff); poly(g,240,522,395,392,550,522,540,534,395,414,250,534);
+                rect(g,470,375,34,70,0xff6e3a2a,0); rect(g,465,368,44,12,0xffeef4ff,5);
+                for(int a:new int[]{295,445}){ glow(g,a+27,602,70,0xffffb347); rect(g,a-5,570,64,64,0xff4a2815,4); grad(a,575,a,629,0xffffe9a8,0xffff9d2e); g.drawRect(a,575,a+54,629,pt); rect(g,a+25,575,4,54,0xff4a2815,0); rect(g,a,600,54,4,0xff4a2815,0); }
+                grad(370,0,426,0,0xff4a2413,0xff7a4322,0xff3b1c0e); g.drawRoundRect(370,640,426,790,26,26,pt);
+                circ(g,414,720,5,0xffe8c35a); ball(g,398,672,15,0xff2f9e55);
+                grad(122,0,178,0,0xff3b2214,0xff8a5630,0xff2e1a0f); g.drawRect(122,845,178,930,pt);
+                for(int i=5;i>=0;i--){
+                  float a=150,top=215+i*92,w=65+i*33,b=top+185;
+                  Path p=new Path(); p.moveTo(a,top); p.quadTo(a+w*.35f,b-60,a+w,b);
+                  for(int k=1;k<=8;k++) p.quadTo(a+w-(k-.5f)*w/4,b+(k%2==1?26:-8),a+w-k*w/4,b);
+                  p.quadTo(a-w*.35f,b-60,a,top);
+                  grad(a-w,0,a+w,0,0xff05241a,0xff2a9460,0xff115234,0xff03140d); g.drawPath(p,pt);
+                  p.reset(); p.moveTo(a-w*.6f,b-44); p.quadTo(a,b+10,a+w*.66f,b-58);
+                  fill(0xffb89c55); pt.setStyle(Paint.Style.STROKE); pt.setStrokeWidth(4); g.drawPath(p,pt);
+                  for(int k=0;k<3;k++) ball(g,a-w*.38f+k*w*.38f,b-85+(k%2)*24,13,cols[(i+k*2)%6]);
+                }
+                float[][] gf={{20,895,70,62},{100,920,56,46},{182,900,62,56},{262,885,44,40},{55,985,60,48},{15,1070,82,70},{115,1100,62,52},{470,1020,66,56},{520,1100,58,62},{455,1125,48,40}};
+                int[] c1={0xffd6303f,0xff2e78d6,0xff2f9e55,0xff8e44ad,0xfff39c12,0xff2e78d6,0xffd6303f,0xff2f9e55,0xff8e44ad,0xffd6303f};
+                for(int i=0;i<10;i++){
+                  float a=gf[i][0],b=gf[i][1],w=gf[i][2],h=gf[i][3]; int ribbon=i%2==0?0xffffd84d:0xffffffff;
+                  fill(0x55000000); g.drawOval(a+w/2+8-w*.7f,b+h-10,a+w/2+8+w*.7f,b+h+10,pt);
+                  fill(c1[i]); poly(g,a+w,b,a+w+16,b-12,a+w+16,b+h-12,a+w,b+h); fill(0x77000000); poly(g,a+w,b,a+w+16,b-12,a+w+16,b+h-12,a+w,b+h);
+                  fill(c1[i]); poly(g,a,b,a+16,b-12,a+w+16,b-12,a+w,b); fill(0x44ffffff); poly(g,a,b,a+16,b-12,a+w+16,b-12,a+w,b);
+                  rect(g,a,b,w,h,c1[i],0); grad(a,b,a+w,b+h,0x33ffffff,0x00000000,0x55000000); g.drawRect(a,b,a+w,b+h,pt);
+                  rect(g,a+w/2-6,b,12,h,ribbon,0);
+                  fill(ribbon); pt.setStyle(Paint.Style.STROKE); pt.setStrokeWidth(6); g.drawOval(a+w/2-19,b-23,a+w/2+7,b-9,pt); g.drawOval(a+w/2+7,b-23,a+w/2+33,b-9,pt);
+                }
+                fill(0x66000000); g.drawOval(150,1130,480,1170,pt);
+                rect(g,188,1035,18,115,0xff4a2a16,5); rect(g,424,1035,18,115,0xff4a2a16,5);
+                fill(0xffc99560); poly(g,160,1005,195,980,475,980,445,1005);
+                grad(0,1005,0,1033,0xffa06a38,0xff55301a); g.drawRoundRect(160,1005,445,1033,5,5,pt);
+                for(int i=0;i<2;i++){
+                  float a=185+i*55,y=940+i*10;
+                  fill(0xffd33a44); pt.setStyle(Paint.Style.STROKE); pt.setStrokeWidth(8); g.drawArc(a+29,y+13,a+55,y+39,-80,160,false,pt);
+                  grad(a,0,a+44,0,0xff8e1f28,0xfff4606a,0xff7a161f); g.drawRoundRect(a,y,a+44,y+52,10,10,pt);
+                  circ(g,a+15,y+3,7,0xfffff6e8); circ(g,a+28,y+4,6,0xffffffff);
+                }
+                rect(g,302,930,140,68,0xff15171c,14); rect(g,310,938,124,51,0xff041016,8);
+              }
+
+              void launch(float ty){ rk.add(new float[]{30+R()*540,760,ty,rnd.nextInt(6)}); }
+              void boom(float a,float b,int col){
+                int col2=cols[rnd.nextInt(6)];
+                for(int i=0;i<90;i++){ double t=R()*6.28; boolean ring=i<50; float v=ring?8:2+R()*4;
+                  sp.add(new float[]{a,b,(float)Math.cos(t)*v,(float)Math.sin(t)*v,1,ring?col:col2}); }
+              }
+
+              void step(){
+                T++; on=SystemClock.elapsedRealtime()<end;
+                if(on&&T%6==0) launch(50+R()*420);
+                if(on&&T%90==0) for(int i=0;i<5;i++) launch(80+i*40);
+                for(int i=rk.size()-1;i>=0;i--){ float[] r=rk.get(i); r[1]-=15; if(r[1]<=r[2]){ boom(r[0],r[1],cols[(int)r[3]]); rk.remove(i); } }
+                ArrayList<float[]> keep=new ArrayList<>();
+                for(float[] p:sp){ p[0]+=p[2]; p[1]+=p[3]; p[2]*=.965f; p[3]=p[3]*.965f+.06f; p[4]-=.014f; if(p[4]>0) keep.add(p); }
+                sp.clear(); sp.addAll(keep.subList(Math.max(0,keep.size()-1800),keep.size()));
+                for(float[] s:snow){ s[1]+=s[3]; s[0]+=(float)Math.sin(T*.02+s[2]*9)*.3f; if(s[1]>H)s[1]=0; }
+              }
+
+              void scene(Canvas g){
+                g.scale(sc,sc);
+                grad(0,0,0,790+dy,0xff030719,0xff101f4a,0xff33447e); g.drawRect(0,0,600,H,pt);
+                for(float[] s:stars) circ(g,s[0],s[1],s[2],((int)(130+100*Math.sin(T*.03+s[3]))<<24)|0xffffff);
+                g.save(); g.translate(0,dy);
+                glow(g,510,140,80,0xffbcd4ff); circ(g,510,140,32,0xfff1f5ff); circ(g,523,131,27,0xff0b1536);
+                for(float[] r:rk){ glow(g,r[0],r[1],13,cols[(int)r[3]]); circ(g,r[0],r[1],3,0xffffffff); }
+                for(float[] p:sp) line(g,p[0],p[1],p[0]-p[2]*3,p[1]-p[3]*3,3.5f,((int)(p[4]*255)<<24)|((int)p[5]&0xffffff));
+                g.restore();
+                fill(0xff000000); g.drawBitmap(fg,0,0,pt);
+                g.translate(0,dy);
+                for(int i=0;i<5;i++){ float k=(T+i*30)%150; circ(g,487+(float)Math.sin(k*.05)*14,365-k,9+k*.12f,((int)(90*(1-k/150))<<24)|0xc8cddc); }
+                for(int i=5;i>=0;i--){ float w=65+i*33,b=400+i*92;
+                  for(int k=0;k<7;k++){ float t=(k+.5f)/7, a=150-w*.6f+t*w*1.26f, y=b-44-t*14+(float)Math.sin(t*3.14)*28; int col=cols[(k+i)%6];
+                    boolean lit=on&&Math.sin(T*.12+k*2+i)>-.6; if(lit)glow(g,a,y,22,col); circ(g,a,y,5,lit?col:0xff3c4550); } }
+                if(on) glow(g,150,212,85,0xffffdd66);
+                Path star=new Path(); for(int i=0;i<10;i++){ double t=i*Math.PI/5-Math.PI/2; float r=i%2==1?13:33, a=150+(float)Math.cos(t)*r, b=212+(float)Math.sin(t)*r; if(i==0)star.moveTo(a,b); else star.lineTo(a,b); }
+                star.close(); fill(on?0xffffd84d:0xff8d7a3a); g.drawPath(star,pt);
+                glow(g,490,880,170,0xffff8a2a);
+                for(int i=0;i<7;i++) circ(g,490+(float)Math.cos(i*.9)*48,910+(float)Math.sin(i*.9)*14,13,0xff6c7180);
+                line(g,450,916,522,896,16,0xff5a3218); line(g,530,916,458,896,16,0xff5a3218);
+                float[][] fl={{36,100},{26,75},{13,45}}; int[] fc={0xffff4a12,0xffff9a1f,0xffffe66a};
+                for(int j=0;j<3;j++) for(int i=-1;i<=1;i++){
+                  float w=fl[j][0], h=fl[j][1]*(1-Math.abs(i)*.35f)+(float)Math.sin(T*.25+i*2+j)*12, a=490+i*w*.6f;
+                  Path p=new Path(); p.moveTo(a-w*.6f,904); p.quadTo(a-w*.5f,910-h*.55f,a+(float)Math.sin(T*.18+i+j)*9,910-h); p.quadTo(a+w*.6f,910-h*.45f,a+w*.6f,904); p.close();
+                  fill(fc[j]); g.drawPath(p,pt);
+                }
+                for(int i=0;i<2;i++) for(int k=0;k<3;k++){ float a=196+i*55+k*11, y=934+i*10;
+                  for(int s=0;s<64;s+=8) line(g,a+(float)Math.sin(s*.09-T*.06+k)*(3+s*.1f),y-s,a+(float)Math.sin((s+8)*.09-T*.06+k)*(3+(s+8)*.1f),y-s-8,4,0x33ffffff); }
+                int cc=on?0xffffd84d:0xff4df3ff; fill(cc); pt.setTextSize(40); pt.setTextAlign(Paint.Align.CENTER); pt.setTypeface(Typeface.create(Typeface.MONOSPACE,Typeface.BOLD)); pt.setShadowLayer(14,0,0,cc); g.drawText(on?"12:00":"11:59",372,978,pt);
+                if(on){ fill(0xffff2b45); pt.setTypeface(Typeface.create(Typeface.SERIF,Typeface.BOLD_ITALIC)); pt.setShadowLayer(18,0,0,0xffff1f3d);
+                  pt.setTextSize(42); g.drawText("Happy New Year",300,120,pt); pt.setTextSize(56); g.drawText("Mody",300,180,pt); }
+                pt.clearShadowLayer(); g.translate(0,-dy);
+                for(float[] s:snow) circ(g,s[0],s[1],s[2],0xccffffff);
+              }
+
+              void frame(long now){
+                Choreographer.getInstance().removeFrameCallback(run);
+                if(!vis||fg==null)return;
+                acc+=last==0?16666666:Math.min(now-last,50000000); last=now;
+                while(acc>=16000000){ step(); acc-=16666666; }
+                SurfaceHolder h=getSurfaceHolder(); Canvas g=null;
+                try{ g=h.lockHardwareCanvas(); if(g!=null)scene(g); }
+                finally{ if(g!=null)h.unlockCanvasAndPost(g); }
+                Choreographer.getInstance().postFrameCallback(run);
+              }
+
+              public void onTouchEvent(MotionEvent e){
+                if(e.getActionMasked()!=MotionEvent.ACTION_DOWN)return;
+                float a=e.getX()/sc, b=e.getY()/sc-dy;
+                if(a>290&&a<455&&b>915&&b<1010&&SystemClock.elapsedRealtime()>=end){ end=SystemClock.elapsedRealtime()+60000; for(int i=0;i<6;i++) launch(100+i*55); }
+              }
+              public void onVisibilityChanged(boolean v){ vis=v; if(v){ last=0; acc=0; Choreographer.getInstance().postFrameCallback(run); } else Choreographer.getInstance().removeFrameCallback(run); }
+              public void onSurfaceDestroyed(SurfaceHolder h){ vis=false; Choreographer.getInstance().removeFrameCallback(run); super.onSurfaceDestroyed(h); }
+            }
+          }
+          EOF
+          mkdir -p app/src/main/java/com/newyear/live
+          cat > app/src/main/java/com/newyear/live/Main.java <<'EOF'
+          package com.newyear.live;
+          import android.app.*;
+          import android.content.*;
+          import android.os.Bundle;
+          import android.widget.Button;
+          public class Main extends Activity {
+            protected void onCreate(Bundle b){
+              super.onCreate(b);
+              Button btn=new Button(this);
+              btn.setText("\u062a\u0639\u064a\u064a\u0646 \u0627\u0644\u062e\u0644\u0641\u064a\u0629");
+              btn.setOnClickListener(v->startActivity(new Intent("android.service.wallpaper.CHANGE_LIVE_WALLPAPER")
+                .putExtra("android.service.wallpaper.extra.LIVE_WALLPAPER_COMPONENT",new ComponentName(this,NewYear.class))));
+              setContentView(btn);
+            }
+          }
+          EOF
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NewYear
+          path: app/build/outputs/apk/debug/app-debug.apk
